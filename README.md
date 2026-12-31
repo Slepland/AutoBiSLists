@@ -29,7 +29,7 @@ AtlasLoot Classic, Pawn and Pawn Forever.
 - Check trinkets and weapons with special effects yourself: procs are valued poorly.
 - Hit cap, set bonuses, random world drops and random suffixes are not considered.
 - English only.
-- This first release has been checked with simulated tests, not yet in game. Please report odd results in the comments, with your spec and the item name.
+- Since 1.0.1 it has been tested in game with a level 38 Shaman; other classes only in simulated tests. Please report odd results in the comments, with your spec and the item name.
 - Quest rewards come from [QuestieDB](https://github.com/Questie/Questie) (GPLv3); level 60 weights come from Pawn Forever (MIT). This addon is not affiliated with those projects.
 - The addon was written with the help of AI (Claude).
 
