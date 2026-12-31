@@ -1,0 +1,13 @@
+Auto BiS Lists
+
+Copyright (C) 2026 the Auto BiS Lists authors
+
+This program is free software: you can redistribute it and/or modify it under the terms of the
+GNU General Public License version 3 as published by the Free Software Foundation. It comes with
+NO WARRANTY. The full text is in LICENSE.txt.
+
+Credits
+- Quest rewards come from QuestieDB, built on Questie's data.
+- Level 60 stat weights come from Pawn Forever (MIT, notice kept in Pesi60.lua).
+- Questie and QuestieDB are projects of their own authors; this addon is not affiliated with them.
+  https://github.com/Questie/Questie

@@ -1,0 +1,12 @@
+## Interface: 16001
+## Title: AtlasLoot - Auto BiS Lists
+## Notes: Fills AtlasLoot Favourites with BiS lists, using Pawn Forever weights. /bis
+## Version: 1.0.0
+## X-License: GPL-3.0
+## IconTexture: Interface\AddOns\AtlasBiSAuto\Icon
+## Dependencies: AtlasLootClassic, Pawn, Pawn_Forever
+## SavedVariablesPerCharacter: AtlasBiSAutoDB
+
+Pesi60.lua
+Quest.lua
+AtlasBiSAuto.lua
