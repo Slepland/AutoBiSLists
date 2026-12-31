@@ -303,63 +303,79 @@ local function Build(spec)
   table.sort(ids)
 
   local start = GetTime()
-  for i, id in ipairs(ids) do
-    if not C_Item.IsItemDataCachedByID(id) then C_Item.RequestLoadItemDataByID(id) end
-    if i % 40 == 0 then
-      Status(("Loading items: %d%%"):format(i / #ids * 100))
-      Pause()
-    end
-  end
-  local waiting = #ids
-  local lastWaiting, lastChange = waiting, GetTime()
-  while waiting > 0 and GetTime() - lastChange < 6 and GetTime() - start < 90 do
-    waiting = 0
-    for _, id in ipairs(ids) do
-      if not C_Item.IsItemDataCachedByID(id) then waiting = waiting + 1 end
-    end
-    if waiting < lastWaiting then lastWaiting, lastChange = waiting, GetTime() end
-    Status(("Waiting for the last %d items..."):format(waiting))
-    Pause()
-  end
-
   local clock = debugprofilestop()
-  local function Breathe(i, label, from, share)
-    if debugprofilestop() - clock > 8 then
-      Status(("%s: %d%%"):format(label, from + i / #ids * share))
-      Pause()
-      clock = debugprofilestop()
-    end
-  end
-  for i, id in ipairs(ids) do
-    C_TooltipInfo.GetItemByID(id)
-    Breathe(i, "Scoring", 0, 30)
-  end
-
   local pools = { now = {}, pre = {}, raid = {} }
-  for i, id in ipairs(ids) do
+
+  local function Score(id, link, minLevel)
     local info = items[id]
-    local _, link, _, _, minLevel = C_Item.GetItemInfo(id)
-    if link then
-      local now, later = Requirements(id)
-      local req = math.max(minLevel or 0, info.req)
-      if later and req <= MAX_LEVEL then
-        local ok, item = pcall(PawnGetItemData, info.link or link)
-        if ok and item and (item.UnenchantedStats or item.Stats) then
-          local function Put(pool, at60)
-            local value, dps = Value(item, spec, at60)
-            if value > 0 then
-              pool[#pool + 1] = { id = id, value = value, dps = dps, group = info.group, req = req,
-                src = info.src .. (at60 and "" or (" (lvl %d)"):format(req)) }
-            end
-          end
-          if now and req <= level and (not info.raid or level == MAX_LEVEL) then Put(pools.now, level == MAX_LEVEL) end
-          if not info.raid then Put(pools.pre, true) end
-          Put(pools.raid, true)
-        end
+    local now, later = Requirements(id)
+    local req = math.max(minLevel or 0, info.req)
+    if not (later and req <= MAX_LEVEL) then return end
+    local ok, item = pcall(PawnGetItemData, info.link or link)
+    if not (ok and item and (item.UnenchantedStats or item.Stats)) then return end
+    local function Put(pool, at60)
+      local value, dps = Value(item, spec, at60)
+      if value > 0 then
+        pool[#pool + 1] = { id = id, value = value, dps = dps, group = info.group, req = req,
+          src = info.src .. (at60 and "" or (" (lvl %d)"):format(req)) }
       end
     end
-    Breathe(i, "Scoring", 30, 70)
+    if now and req <= level and (not info.raid or level == MAX_LEVEL) then Put(pools.now, level == MAX_LEVEL) end
+    if not info.raid then Put(pools.pre, true) end
+    Put(pools.raid, true)
   end
+
+  -- The client may drop item data again soon after loading it, so every item is scored as soon as
+  -- its data is there, in small batches: asking for thousands at once leaves most unanswered.
+  local pending = ids
+  local finished = 0
+  for pass = 1, 3 do
+    if #pending == 0 or GetTime() - start > 600 then break end
+    local missed = {}
+    for first = 1, #pending, 50 do
+      if GetTime() - start > 600 then
+        for i = first, #pending do missed[#missed + 1] = pending[i] end
+        break
+      end
+      local batch, warm = {}, {}
+      for i = first, math.min(first + 49, #pending) do
+        batch[#batch + 1] = pending[i]
+        C_Item.RequestLoadItemDataByID(pending[i])
+      end
+      local progress = GetTime()
+      while #batch > 0 and GetTime() - progress < 2 do
+        local left = {}
+        for _, id in ipairs(batch) do
+          local _, link, _, _, minLevel = C_Item.GetItemInfo(id)
+          if link and warm[id] then
+            Score(id, link, minLevel)
+            finished, progress = finished + 1, GetTime()
+          else
+            -- first sighting: ask for the tooltip now and read it a frame later, when its effects are in
+            if link then
+              C_TooltipInfo.GetItemByID(id)
+              warm[id] = true
+            end
+            left[#left + 1] = id
+          end
+          if debugprofilestop() - clock > 8 then
+            Status(("Scoring items: %d of %d"):format(finished, #ids))
+            Pause()
+            clock = debugprofilestop()
+          end
+        end
+        batch = left
+        if #batch > 0 then
+          Status(("Scoring items: %d of %d (pass %d)"):format(finished, #ids, pass))
+          Pause()
+          clock = debugprofilestop()
+        end
+      end
+      for _, id in ipairs(batch) do missed[#missed + 1] = id end
+    end
+    pending = missed
+  end
+  local waiting = #pending
 
   local base = "BiSAuto_" .. spec.key
   local written = {}
@@ -376,7 +392,7 @@ local function Build(spec)
   ShowLists(written)
   db.spec, db.level = spec.key, level
   Status(("Done: %d lists in AtlasLoot Favourites"):format(#written))
-  Say(("%s: %d items scored, %d lists created. You find them in AtlasLoot Favourites."):format(spec.label, #ids, #written))
+  Say(("%s: %d items scored, %d lists created. You find them in AtlasLoot Favourites."):format(spec.label, #ids - waiting, #written))
   if waiting > 0 then Say(("%d items did not load in time: run it again to include them."):format(waiting)) end
 end
 
@@ -489,6 +505,7 @@ events:SetScript("OnEvent", function(_, event, level)
     AtlasBiSAutoDB = AtlasBiSAutoDB or {}
     db = AtlasBiSAutoDB
     db.phase = db.phase or 1
+    db.diag = nil
     if AtlasLoot.GUI.Create then hooksecurefunc(AtlasLoot.GUI, "Create", AddAtlasButton) end
     AddAtlasButton()
   elseif db and db.level and level % 2 == 0 then
