@@ -3,6 +3,8 @@
 -- Lists made by hand are never touched: it only uses its own (ids starting with "BiSAuto_").
 -- License: GPLv3, see LICENSE.txt and CREDITS.txt.
 
+local _, ns = ...
+
 local MODULES = { "AtlasLootClassic_DungeonsAndRaids", "AtlasLootClassic_Crafting", "AtlasLootClassic_Factions",
   "AtlasLootClassic_PvP", "AtlasLootClassic_Collections" }
 local COLLECTIONS = { WorldEpics = true, Darkmoon = true, SilithusAbyssal = true, ElementalInvasions = true }
@@ -28,7 +30,8 @@ local EQUIP_GROUP = {
   INVTYPE_HOLDABLE = "OFFHAND",
 }
 
-local db, window, worker
+local ns_status, ns_done = "", 0
+local db, worker
 local lastError
 local function Say(msg) print("|cff66ccffBiS|r: " .. msg) end
 
@@ -53,14 +56,66 @@ local function Clean(text)
   return (tostring(text):gsub("|T.-|t", ""):gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", ""):gsub("%s+$", ""))
 end
 
-local function AddItem(items, id, src, raid, req)
+local MAX_SOURCES = 6
+
+-- from: how to get it ({ q = quest id }, { p = profession spell id } or nothing for a plain drop)
+-- what only the other faction can get: its reputations, and AtlasLoot entries named after it
+local FACTION_IDS = {
+  Alliance = { 72, 47, 69, 54, 730, 890, 509, 589, 2586 },
+  Horde = { 76, 530, 81, 68, 729, 889, 510, 2587 },
+}
+
+local function Enemy()
+  return UnitFactionGroup("player") == "Horde" and "Alliance" or "Horde"
+end
+
+local function EnemyText(text)
+  local enemy = Enemy()
+  text = tostring(text)
+  return (text:find("(" .. enemy, 1, true) or text:find(enemy .. " Only", 1, true)) ~= nil
+end
+
+local enemyIDs, enemyNames = {}, nil
+
+local function EnemyFaction(id)
+  if not next(enemyIDs) then
+    for _, x in ipairs(FACTION_IDS[Enemy()]) do enemyIDs[x] = true end
+  end
+  return enemyIDs[id] or false
+end
+
+-- true when a tooltip line asks for reputation with a faction of the other side
+local function EnemyReputation(text)
+  if not enemyNames then
+    enemyNames = {}
+    for _, id in ipairs(FACTION_IDS[Enemy()]) do
+      local data = C_Reputation and C_Reputation.GetFactionDataByID and C_Reputation.GetFactionDataByID(id)
+      local name = data and data.name or GetFactionInfoByID and GetFactionInfoByID(id)
+      if type(name) == "string" and name ~= "" then enemyNames[#enemyNames + 1] = name end
+    end
+  end
+  for _, name in ipairs(enemyNames) do
+    if text:find(name, 1, true) then return true end
+  end
+  return false
+end
+
+local function AddItem(items, id, src, raid, req, from)
   local _, _, _, equipLoc, _, classID = C_Item.GetItemInfoInstant(id)
   if not (classID == 2 or classID == 4) or not EQUIP_GROUP[equipLoc] then return end
   local old = items[id]
   if not old then
-    items[id] = { src = src, raid = raid, req = req or 0, group = EQUIP_GROUP[equipLoc] }
+    old = { src = src, raid = raid, req = req or 0, group = EQUIP_GROUP[equipLoc], from = {} }
+    items[id] = old
   elseif (old.raid and not raid) or (old.raid == raid and (req or 0) < old.req) then
     old.src, old.raid, old.req = src, raid, req or 0
+  end
+  if from and #old.from < MAX_SOURCES then
+    for _, f in ipairs(old.from) do
+      if f.t == src and f.q == from.q then return end
+    end
+    from.t, from.raid = src, raid or nil
+    old.from[#old.from + 1] = from
   end
 end
 
@@ -79,11 +134,12 @@ local function CollectAtlas(items)
     local module = ItemDB:Get(addon)
     for _, key in ipairs(module and ItemDB:GetModuleList(addon) or {}) do
       local content = module[key]
-      if (content.ContentPhase or 0) <= db.phase and (addon ~= "AtlasLootClassic_Collections" or COLLECTIONS[key]) then
+      if (content.ContentPhase or 0) <= db.phase and (addon ~= "AtlasLootClassic_Collections" or COLLECTIONS[key])
+          and not EnemyText(content.name) and not EnemyFaction(content.FactionID) then
         local raid = IsRaid(module, content)
         local okName, place = pcall(content.GetName, content, true)
         for bossID, boss in ipairs(content.items) do
-          if (boss.ContentPhase or 0) <= db.phase and not boss.link then
+          if (boss.ContentPhase or 0) <= db.phase and not boss.link and not EnemyText(boss.name) then
             local okBoss, bossName = pcall(content.GetNameForItemTable, content, bossID, true)
             local src = Clean(okName and place or key) .. (okBoss and bossName and bossName ~= place and ": " .. Clean(bossName) or "")
             for dif, data in ipairs(module:GetDifficultys()) do
@@ -93,9 +149,15 @@ local function CollectAtlas(items)
                 if type(list) == "table" and (kind == "Item" or kind == "Profession") then
                   for _, row in pairs(list) do
                     local id = type(row) == "table" and row[2]
+                    -- rows can be marked as belonging to one faction
+                    local mark = _G["ATLASLOOT_IT_" .. Enemy():upper()]
+                    if mark and type(row) == "table" and row[mark] then id = nil end
                     if type(id) == "number" then
-                      if kind == "Profession" then id = Profession.GetCreatedItemID(id) end
-                      if type(id) == "number" and (Phase:GetForItemID(id) or 0) <= db.phase then AddItem(items, id, src, raid) end
+                      local spell
+                      if kind == "Profession" then spell, id = id, Profession.GetCreatedItemID(id) end
+                      if type(id) == "number" and (Phase:GetForItemID(id) or 0) <= db.phase then
+                        AddItem(items, id, src, raid, nil, { p = spell })
+                      end
                     end
                   end
                 end
@@ -114,7 +176,7 @@ local function CollectQuests(items)
   local classBit = 2 ^ (classID - 1)
   for _, q in ipairs(BISAUTO_QUEST) do
     if (AtlasLoot.Data.ContentPhase:GetForItemID(q[1]) or 0) <= db.phase and (q[3] == 3 or q[3] == side) and (q[4] == 0 or q[4] % (classBit * 2) >= classBit) then
-      AddItem(items, q[1], "Quest: " .. q[6], q[5] == 1, q[2])
+      AddItem(items, q[1], "Quest: " .. q[6], q[5] == 1, q[2], { q = q[7] })
     end
   end
 end
@@ -137,7 +199,8 @@ local function Requirements(id)
   for i, line in ipairs(tip.lines) do
     if i > 1 and IsRed(line.leftColor) and line.leftText and line.leftText ~= "" then
       local text = line.leftText
-      local fine = (LEVEL_LINE and text:match(LEVEL_LINE)) or (REPUTATION_LINE and text:match(REPUTATION_LINE))
+      local fine = (LEVEL_LINE and text:match(LEVEL_LINE))
+        or (REPUTATION_LINE and text:match(REPUTATION_LINE) and not EnemyReputation(text))
       if not fine then return false, false end
     end
     if IsRed(line.rightColor) and line.rightText and line.rightText ~= "" then now = false end
@@ -275,8 +338,8 @@ end
 
 ----------------------------------------------------------------
 
-local function Status(text)
-  if window then window.status:SetText(text) end
+local function Status(text, done)
+  ns_status, ns_done = text, done or 0
 end
 
 local function Pause() coroutine.yield() end
@@ -305,6 +368,7 @@ local function Build(spec)
   local start = GetTime()
   local clock = debugprofilestop()
   local pools = { now = {}, pre = {}, raid = {} }
+  local found = {}
 
   local function Score(id, link, minLevel)
     local info = items[id]
@@ -320,7 +384,14 @@ local function Build(spec)
           src = info.src .. (at60 and "" or (" (lvl %d)"):format(req)) }
       end
     end
-    if now and req <= level and (not info.raid or level == MAX_LEVEL) then Put(pools.now, level == MAX_LEVEL) end
+    if now and req <= level and (not info.raid or level == MAX_LEVEL) then
+      Put(pools.now, level == MAX_LEVEL)
+      local value, dps = Value(item, spec, level == MAX_LEVEL)
+      -- kept between sessions for the upgrade ranking
+      if value > 0 and #info.from > 0 then
+        found[id] = { v = value, d = dps, g = info.group, r = req, from = info.from }
+      end
+    end
     if not info.raid then Put(pools.pre, true) end
     Put(pools.raid, true)
   end
@@ -359,14 +430,14 @@ local function Build(spec)
             left[#left + 1] = id
           end
           if debugprofilestop() - clock > 8 then
-            Status(("Scoring items: %d of %d"):format(finished, #ids))
+            Status(("Scoring items: %d of %d"):format(finished, #ids), finished / #ids)
             Pause()
             clock = debugprofilestop()
           end
         end
         batch = left
         if #batch > 0 then
-          Status(("Scoring items: %d of %d (pass %d)"):format(finished, #ids, pass))
+          Status(("Scoring items: %d of %d (pass %d)"):format(finished, #ids, pass), finished / #ids)
           Pause()
           clock = debugprofilestop()
         end
@@ -391,6 +462,9 @@ local function Build(spec)
   if #written == 0 then error("no item could be scored. " .. tostring(lastError or ""), 0) end
   ShowLists(written)
   db.spec, db.level = spec.key, level
+  db.scan = db.scan or {}
+  db.scan[spec.key] = { level = level, phase = db.phase, items = found }
+  if ns.ScanDone then ns.ScanDone() end
   Status(("Done: %d lists in AtlasLoot Favourites"):format(#written))
   Say(("%s: %d items scored, %d lists created. You find them in AtlasLoot Favourites."):format(spec.label, #ids - waiting, #written))
   if waiting > 0 then Say(("%d items did not load in time: run it again to include them."):format(waiting)) end
@@ -401,7 +475,6 @@ local function Start(spec)
   if InCombatLockdown() then return Say("wait until you are out of combat") end
   worker = coroutine.create(Build)
   local first = true
-  window:SetScript("OnUpdate", nil)
   AtlasBiSAutoTicker:SetScript("OnUpdate", function(self)
     if InCombatLockdown() then return end
     local ok, err = coroutine.resume(worker, first and spec or nil)
@@ -419,47 +492,21 @@ end
 
 ----------------------------------------------------------------
 
-local function CreateWindow()
-  local specs = MySpecs()
-  window = CreateFrame("Frame", "AtlasBiSAutoFrame", UIParent, BackdropTemplateMixin and "BackdropTemplate" or nil)
-  window:SetSize(290, 118 + #specs * 28)
-  window:SetPoint("CENTER")
-  window:SetFrameStrata("DIALOG")
-  window:SetMovable(true)
-  window:EnableMouse(true)
-  window:RegisterForDrag("LeftButton")
-  window:SetScript("OnDragStart", window.StartMoving)
-  window:SetScript("OnDragStop", window.StopMovingOrSizing)
-  if window.SetBackdrop then
-    window:SetBackdrop({ bgFile = "Interface\\Tooltips\\UI-Tooltip-Background",
-      edgeFile = "Interface\\Tooltips\\UI-Tooltip-Border", edgeSize = 14, insets = { left = 3, right = 3, top = 3, bottom = 3 } })
-    window:SetBackdropColor(0.05, 0.05, 0.08, 0.95)
+local function DeleteLists()
+  local fav = AtlasLoot.Addons:GetAddon("Favourites")
+  for id in pairs(fav.db.lists) do
+    if type(id) == "string" and id:match("^BiSAuto_") then fav.db.lists[id] = nil end
   end
-  local title = window:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-  title:SetPoint("TOP", 0, -12)
-  title:SetText("Auto BiS Lists")
-  local hint = window:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-  hint:SetPoint("TOP", 0, -34)
-  hint:SetText("Pick your spec to create the lists")
-  local close = CreateFrame("Button", nil, window, "UIPanelCloseButton")
-  close:SetPoint("TOPRIGHT", 0, 0)
-  for i, spec in ipairs(specs) do
-    local b = CreateFrame("Button", nil, window, "UIPanelButtonTemplate")
-    b:SetSize(230, 24)
-    b:SetPoint("TOP", 0, -28 - i * 28)
-    b:SetText(spec.label .. (PawnIsScaleVisible(spec.scale) and " (active in Pawn)" or ""))
-    b:SetScript("OnClick", function() Start(spec) end)
+  if type(fav.db.activeList[1]) == "string" and fav.db.activeList[1]:match("^BiSAuto_") then
+    fav.db.activeList = { "ProfileBase", false }
   end
-  window.status = window:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
-  window.status:SetPoint("BOTTOM", 0, 16)
-  window.status:SetText(#specs == 0 and "Pawn Forever weights not found" or "")
-  window:Hide()
+  fav:CleanUpShownLists()
+  AtlasLoot.Addons:UpdateStatus("Favourites")
+  Status("Automatic lists deleted")
+  Say("automatic lists deleted")
 end
 
-local function ToggleWindow()
-  if not window then CreateWindow() end
-  window:SetShown(not window:IsShown())
-end
+local function ToggleWindow() ns.Toggle() end
 
 local function AddAtlasButton()
   local parent = _G["AtlasLoot_GUI-Frame"]
@@ -471,6 +518,56 @@ local function AddAtlasButton()
   b:SetScript("OnClick", ToggleWindow)
 end
 
+local minimap
+
+local function PlaceMinimap()
+  local radius = Minimap:GetWidth() / 2 + 6
+  local a = math.rad(db.angle)
+  minimap:ClearAllPoints()
+  minimap:SetPoint("CENTER", Minimap, "CENTER", radius * math.cos(a), radius * math.sin(a))
+end
+
+local function CreateMinimapButton()
+  if minimap or not Minimap then return end
+  db.angle = db.angle or 225
+  minimap = CreateFrame("Button", "AtlasBiSAutoMinimapButton", Minimap)
+  minimap:SetSize(31, 31)
+  minimap:SetFrameStrata("MEDIUM")
+  minimap:SetFrameLevel(8)
+  minimap:SetHighlightTexture("Interface\\Minimap\\UI-Minimap-ZoomButton-Highlight")
+  minimap:RegisterForDrag("LeftButton")
+  local icon = minimap:CreateTexture(nil, "BACKGROUND")
+  icon:SetTexture(ICON)
+  icon:SetSize(20, 20)
+  icon:SetPoint("TOPLEFT", 7, -5)
+  local border = minimap:CreateTexture(nil, "OVERLAY")
+  border:SetTexture("Interface\\Minimap\\MiniMap-TrackingBorder")
+  border:SetSize(53, 53)
+  border:SetPoint("TOPLEFT")
+  minimap:SetScript("OnClick", function()
+    ns.Toggle()
+  end)
+  minimap:SetScript("OnDragStart", function(self)
+    self:SetScript("OnUpdate", function()
+      local mx, my = Minimap:GetCenter()
+      local scale = Minimap:GetEffectiveScale()
+      local cx, cy = GetCursorPosition()
+      db.angle = math.deg(math.atan2(cy / scale - my, cx / scale - mx))
+      PlaceMinimap()
+    end)
+  end)
+  minimap:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil) end)
+  minimap:SetScript("OnEnter", function(self)
+    GameTooltip:SetOwner(self, "ANCHOR_LEFT")
+    GameTooltip:SetText("Auto BiS")
+    GameTooltip:AddLine("Click to open: what to get and what to wear", 1, 1, 1)
+    GameTooltip:AddLine("Drag to move", 0.6, 0.6, 0.6)
+    GameTooltip:Show()
+  end)
+  minimap:SetScript("OnLeave", function() GameTooltip:Hide() end)
+  PlaceMinimap()
+end
+
 SLASH_ATLASBISAUTO1 = "/bis"
 SlashCmdList.ATLASBISAUTO = function(msg)
   local cmd, arg = msg:lower():match("^(%S*)%s*(%S*)")
@@ -479,22 +576,27 @@ SlashCmdList.ATLASBISAUTO = function(msg)
     db.phase = n
     Say(("content up to phase %d is included: create the lists again to update them"):format(n))
   elseif cmd == "clear" then
-    local fav = AtlasLoot.Addons:GetAddon("Favourites")
-    for id in pairs(fav.db.lists) do
-      if type(id) == "string" and id:match("^BiSAuto_") then fav.db.lists[id] = nil end
-    end
-    if type(fav.db.activeList[1]) == "string" and fav.db.activeList[1]:match("^BiSAuto_") then
-      fav.db.activeList = { "ProfileBase", false }
-    end
-    fav:CleanUpShownLists()
-    AtlasLoot.Addons:UpdateStatus("Favourites")
-    Say("automatic lists deleted")
+    DeleteLists()
   elseif cmd == "" then
     ToggleWindow()
+  elseif cmd == "up" or cmd == "upgrades" then
+    ns.ShowUpgrades()
+  elseif cmd == "sets" then
+    ns.ShowSets()
   else
-    Say("/bis (window) | phase 1-6 | clear")
+    Say("/bis (window) | up | sets | phase 1-6 | clear")
   end
 end
+
+-- shared with Upgrade.lua
+ns.Say, ns.MySpecs, ns.Value, ns.Requirements, ns.Start = Say, MySpecs, Value, Requirements, Start
+ns.EQUIP_GROUP, ns.CanUseTwoWeapons = EQUIP_GROUP, CanUseTwoWeapons
+ns.EnemyText = EnemyText
+ns.DB = function() return db end
+ns.Busy = function() return worker ~= nil end
+ns.StatusText = function() return ns_status end
+ns.Progress = function() return ns_done end
+ns.DeleteLists = DeleteLists
 
 CreateFrame("Frame", "AtlasBiSAutoTicker")
 local events = CreateFrame("Frame")
@@ -508,7 +610,8 @@ events:SetScript("OnEvent", function(_, event, level)
     db.diag = nil
     if AtlasLoot.GUI.Create then hooksecurefunc(AtlasLoot.GUI, "Create", AddAtlasButton) end
     AddAtlasButton()
+    CreateMinimapButton()
   elseif db and db.level and level % 2 == 0 then
-    Say("level " .. level .. ": use /bis to update your \"BiS now\" list")
+    Say("level " .. level .. ": open Auto BiS and press Scan again")
   end
 end)

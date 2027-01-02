@@ -11,3 +11,5 @@ Credits
 - Level 60 stat weights come from Pawn Forever (MIT, notice kept in Pesi60.lua).
 - Questie and QuestieDB are projects of their own authors; this addon is not affiliated with them.
   https://github.com/Questie/Questie
+
+Chains.lua (quest chains, givers, locations) is also generated from QuestieDB (GPLv3).
